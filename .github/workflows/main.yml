@@ -47,34 +47,34 @@ jobs:
           cd "$PROJECT_DIR"
           npm install
 
-      - name: Build static web application for offline APK
+      - name: Generate static web application for offline APK
         run: |
           cd "$PROJECT_DIR"
-          npm run build
-          # Nuxt/Vercel SSR output is not directly runnable inside Capacitor.
-          # Generate a static client bundle suitable for offline WebView use.
-          npx nuxi generate
+          echo "=== package.json scripts and Nuxt dependency ==="
+          node -e "const p=require('./package.json'); console.log(JSON.stringify({scripts:p.scripts,nuxt:p.dependencies?.nuxt||p.devDependencies?.nuxt},null,2))"
+          # Nuxt's executable is "nuxt", not the standalone npm package "nuxi".
+          # Generate static client files for embedding in Capacitor/WebView.
+          npx --no-install nuxt generate
           WEB_DIR=""
-          for DIR in .output/public dist .vercel/output/static; do
-            if [ -f "$DIR/index.html" ] && [ -d "$DIR/assets" ]; then WEB_DIR="$DIR"; break; fi
+          for DIR in .output/public .vercel/output/static dist; do
+            if [ -f "$DIR/index.html" ]; then WEB_DIR="$DIR"; break; fi
           done
           if [ -z "$WEB_DIR" ]; then
-            echo "ERROR: Static generation did not produce index.html plus assets."
-            echo "Generated index.html files:"
-            find "$PROJECT_DIR" -type f -name index.html -not -path "*/node_modules/*" -not -path "*/.git/*" | head -50
-            echo "Generated output directories:"
-            find "$PROJECT_DIR" -maxdepth 4 -type d \( -name public -o -name dist -o -name static \) -not -path "*/node_modules/*" | head -50
+            echo "ERROR: Nuxt generate did not produce static index.html."
+            echo "Generated folders and index files:"
+            find "$PROJECT_DIR" -maxdepth 5 -type f -name index.html -not -path "*/node_modules/*" -not -path "*/.git/*" | head -80
+            find "$PROJECT_DIR" -maxdepth 4 -type d \( -name public -o -name dist -o -name static \) -not -path "*/node_modules/*" | head -80
             exit 1
           fi
           if grep -Eq 'src/[^" ]+\.(tsx?|jsx?)' "$WEB_DIR/index.html"; then
-            echo "ERROR: Static index.html still points to source TS/TSX."
+            echo "ERROR: Generated index.html references source TS/JS instead of built assets."
             cat "$WEB_DIR/index.html"
             exit 1
           fi
           echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
-          echo "Using static web output: $WEB_DIR"
+          echo "Using generated static web output: $WEB_DIR"
           ls -la "$WEB_DIR"
-          echo "=== index.html preview ==="
+          echo "=== generated index.html ==="
           sed -n '1,100p' "$WEB_DIR/index.html"
       - name: Configure Capacitor
         run: |
