@@ -49,6 +49,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      
       - name: Install Android Command Line Tools
         run: |
           mkdir -p "$ANDROID_HOME/cmdline-tools"
@@ -59,12 +60,15 @@ jobs:
 
           unzip -q commandlinetools-linux-11076708_latest.zip
 
+          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+
           mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
 
-          mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
+          cp -a cmdline-tools/. "$ANDROID_HOME/cmdline-tools/latest/"
 
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
           echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+
 
       - name: Accept Android SDK licenses
         run: |
