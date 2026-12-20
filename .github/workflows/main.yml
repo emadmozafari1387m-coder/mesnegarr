@@ -90,21 +90,56 @@ jobs:
           cd "$PROJECT_DIR"
           npm run build
 
-      - name: Find web output
+            - name: Find web output
         shell: bash
         run: |
-          if [ -f "$PROJECT_DIR/dist/index.html" ]; then
-            WEB_DIR="dist"
-          elif [ -f "$PROJECT_DIR/.vercel/output/static/index.html" ]; then
-            WEB_DIR=".vercel/output/static"
-          else
+          cd "$PROJECT_DIR"
+
+          WEB_DIR=""
+
+          for DIR in \
+            dist \
+            build \
+            out \
+            .vercel/output/static \
+            .output/public \
+            www
+          do
+            if [ -f "$DIR/index.html" ]; then
+              WEB_DIR="$DIR"
+              break
+            fi
+          done
+
+          if [ -z "$WEB_DIR" ]; then
+            echo "Searching for generated index.html..."
+
+            WEB_FILE=$(find . \
+              -type f \
+              -name index.html \
+              -not -path "./node_modules/*" \
+              -not -path "./.git/*" \
+              -not -path "./app-source/node_modules/*" \
+              | head -n 1)
+
+            if [ -n "$WEB_FILE" ]; then
+              WEB_DIR=$(dirname "$WEB_FILE")
+            fi
+          fi
+
+          if [ -z "$WEB_DIR" ]; then
             echo "ERROR: Built index.html not found"
-            find "$PROJECT_DIR" -name index.html \
-              -not -path "*/node_modules/*"
+            echo "Project directory:"
+            pwd
+            echo "Available files:"
+            find . -maxdepth 3 -type f | head -n 200
             exit 1
           fi
 
           echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
+
+          echo "Web output found at: $WEB_DIR"
+          ls -la "$WEB_DIR"
 
       - name: Setup Capacitor
         run: |
