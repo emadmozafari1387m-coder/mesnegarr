@@ -10,170 +10,111 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract project ZIP
+      - name: Find and extract project ZIP
         run: |
-          ZIP=$(find . -maxdepth 1 -name "*.zip" -print -quit)
-          if [ -z "$ZIP" ]; then echo "ERROR: Project ZIP not found"; exit 1; fi
-          mkdir -p app-source
-          unzip -q "$ZIP" -d app-source
-          PACKAGE_FILE=$(find app-source -name package.json -not -path "*/node_modules/*" -not -path "*/.git/*" -print -quit)
-          if [ -z "$PACKAGE_FILE" ]; then echo "ERROR: package.json not found"; exit 1; fi
-          PROJECT_DIR=$(dirname "$PACKAGE_FILE")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          ZIP=./mesnegar_pcb_offline_project.zip
+          test -f "$ZIP" || { echo "ERROR: mesnegar_pcb_offline_project.zip not found in repository root"; exit 1; }
+          mkdir app
+          unzip -q "$ZIP" -d app
+          test -f app/package.json || { echo "ERROR: package.json missing after extraction"; exit 1; }
+          test -f app/offline.html || { echo "ERROR: offline.html missing"; exit 1; }
+          test -f app/src/offline-main.tsx || { echo "ERROR: src/offline-main.tsx missing"; exit 1; }
+          test -f app/vite.offline.config.ts || { echo "ERROR: vite.offline.config.ts missing"; exit 1; }
+          test -f app/capacitor.config.json || { echo "ERROR: capacitor.config.json missing"; exit 1; }
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
 
-      - name: Setup Java 21
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Install Android SDK packages
-        run: |
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
-          yes | sdkmanager --licenses
+        run: sdkmanager 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
 
       - name: Install project dependencies
-        run: |
-          cd "$PROJECT_DIR"
-          npm install
+        working-directory: app
+        run: npm ci
 
-      - name: Generate static web application for offline APK
+      - name: Prepare offline entry HTML
+        working-directory: app
         run: |
-          cd "$PROJECT_DIR"
-          echo "=== package.json scripts and Nuxt dependency ==="
-          node -e "const p=require('./package.json'); console.log(JSON.stringify({scripts:p.scripts,nuxt:p.dependencies?.nuxt||p.devDependencies?.nuxt},null,2))"
-          # Nuxt's executable is "nuxt", not the standalone npm package "nuxi".
-          # Generate static client files for embedding in Capacitor/WebView.
-          npx --no-install nuxt generate
-          WEB_DIR=""
-          for DIR in .output/public .vercel/output/static dist; do
-            if [ -f "$DIR/index.html" ]; then WEB_DIR="$DIR"; break; fi
-          done
-          if [ -z "$WEB_DIR" ]; then
-            echo "ERROR: Nuxt generate did not produce static index.html."
-            echo "Generated folders and index files:"
-            find "$PROJECT_DIR" -maxdepth 5 -type f -name index.html -not -path "*/node_modules/*" -not -path "*/.git/*" | head -80
-            find "$PROJECT_DIR" -maxdepth 4 -type d \( -name public -o -name dist -o -name static \) -not -path "*/node_modules/*" | head -80
+          # The archive has a dedicated offline.html, but Vite's offline config
+          # expects index.html as its build entry. Use the offline shell here.
+          cp offline.html index.html
+          echo "Offline HTML entry selected:"
+          cat index.html
+
+      - name: Build offline web bundle
+        working-directory: app
+        run: |
+          npm run build:offline
+          test -s dist/index.html
+          test -d dist/assets
+          echo "=== Built bundle files ==="
+          find dist -maxdepth 3 -type f | sort | head -100
+          if grep -Eq 'src/[^" ]+\.(tsx?|jsx?)' dist/index.html; then
+            echo "ERROR: dist/index.html still references source TS/JS."
+            cat dist/index.html
             exit 1
           fi
-          if grep -Eq 'src/[^" ]+\.(tsx?|jsx?)' "$WEB_DIR/index.html"; then
-            echo "ERROR: Generated index.html references source TS/JS instead of built assets."
-            cat "$WEB_DIR/index.html"
-            exit 1
-          fi
-          echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
-          echo "Using generated static web output: $WEB_DIR"
-          ls -la "$WEB_DIR"
-          echo "=== generated index.html ==="
-          sed -n '1,100p' "$WEB_DIR/index.html"
-      - name: Configure Capacitor
-        run: |
-          cd "$PROJECT_DIR"
-          mkdir -p capacitor-web
-          cp -a "$WEB_DIR/." capacitor-web/
-          test -f capacitor-web/index.html
-          cat > capacitor.config.json <<'EOF'
-          {
-            "appId": "com.mesnegar.pcb",
-            "appName": "Mesnegar PCB",
-            "webDir": "capacitor-web"
-          }
-          EOF
+          grep -Eo 'assets/[^" ]+\.(js|css)' dist/index.html || true
 
-      - name: Install Capacitor Android
+      - name: Create Android project and sync web bundle
+        working-directory: app
         run: |
-          cd "$PROJECT_DIR"
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-
-      - name: Create Android project
-        run: |
-          cd "$PROJECT_DIR"
           npx cap add android
-
-      - name: Sync Android project
-        run: |
-          cd "$PROJECT_DIR"
           npx cap sync android
+          test -f android/app/src/main/assets/public/index.html
+          echo "Capacitor web assets copied successfully."
 
-      - name: Configure Maven mirrors and retry Gradle
+      - name: Build debug APK (retry transient Gradle failures)
+        working-directory: app/android
         run: |
-          cat > "$PROJECT_DIR/android/gradle-mirror.init.gradle" <<'EOF'
-          allprojects {
-              repositories {
-                  maven { url 'https://maven.aliyun.com/repository/google' }
-                  maven { url 'https://maven.aliyun.com/repository/central' }
-                  maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-              }
-              buildscript {
-                  repositories {
-                      maven { url 'https://maven.aliyun.com/repository/google' }
-                      maven { url 'https://maven.aliyun.com/repository/central' }
-                      maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-                  }
-              }
-          }
-          EOF
-          cat > "$PROJECT_DIR/android/settings-mirror.init.gradle" <<'EOF'
-          beforeSettings { settings ->
-              settings.pluginManagement.repositories {
-                  maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-                  maven { url 'https://maven.aliyun.com/repository/google' }
-                  maven { url 'https://maven.aliyun.com/repository/central' }
-              }
-          }
-          EOF
-          cd "$PROJECT_DIR/android"
           chmod +x gradlew
           for attempt in 1 2 3; do
-            echo "Gradle build attempt $attempt of 3"
-            if ./gradlew --init-script gradle-mirror.init.gradle --init-script settings-mirror.init.gradle assembleDebug; then
+            echo "Gradle build attempt $attempt/3"
+            if ./gradlew assembleDebug --no-daemon; then
               exit 0
             fi
-            echo "Build failed; waiting before retry..."
-            sleep $((attempt * 25))
+            if [ "$attempt" -lt 3 ]; then
+              echo "Gradle failed; waiting 20 seconds before retry..."
+              sleep 20
+            fi
           done
-          echo "Gradle failed after 3 attempts."
+          echo "ERROR: Gradle build failed after 3 attempts."
           exit 1
 
-      - name: Verify APK and create installability report
-        if: success()
+      - name: Verify APK and report
         run: |
-          APK="$PROJECT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK" || { echo "ERROR: APK not found"; exit 1; }
-          BT="$ANDROID_HOME/build-tools/35.0.0"
+          APK=app/android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK" || { echo "ERROR: APK missing or empty"; exit 1; }
+          ls -lh "$APK"
+          sha256sum "$APK"
           mkdir -p diagnostics
           {
-            echo "APK file: $APK"
-            echo "APK size (bytes): $(stat -c%s "$APK")"
-            echo "APK size (MiB): $(du -m "$APK" | cut -f1)"
-            echo
-            echo "=== Android package details ==="
-            "$BT/aapt" dump badging "$APK"
-            echo
-            echo "=== APK signature verification ==="
-            "$BT/apksigner" verify --verbose --print-certs "$APK"
-            echo
-            echo "=== APK contents overview ==="
-            unzip -l "$APK" | tail -25
-          } | tee diagnostics/apk-installability-report.txt
+            echo "APK path: $APK"
+            echo "APK size: $(stat -c%s "$APK") bytes"
+            echo "SHA256: $(sha256sum "$APK" | cut -d' ' -f1)"
+            echo "Build mode: debug"
+            echo "Web entry: offline.html copied to index.html before Vite build"
+            echo "Built assets: app/dist"
+          } > diagnostics/apk-build-report.txt
 
-      - name: Upload APK and diagnostics
-        if: success()
+      - name: Upload APK and report
         uses: actions/upload-artifact@v4
         with:
           name: MesnegarPCB-Offline-APK-and-Report
           path: |
-            ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
-            diagnostics/apk-installability-report.txt
+            app/android/app/build/outputs/apk/debug/app-debug.apk
+            diagnostics/apk-build-report.txt
           if-no-files-found: error
-
