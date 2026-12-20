@@ -2,36 +2,43 @@ name: Build Mesnegar PCB Offline APK
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract project ZIP
-        shell: bash
+      - name: Extract project ZIP
         run: |
-          ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" -not -path "./.git/*" | head -n 1)
+          ZIP=$(find . -maxdepth 1 -name "*.zip" -print -quit)
 
-          if [ -n "$ZIP_FILE" ]; then
-            mkdir -p app-source
-            unzip -o "$ZIP_FILE" -d app-source
+          if [ -z "$ZIP" ]; then
+            echo "Project ZIP not found"
+            exit 1
           fi
+
+          mkdir -p app-source
+          unzip -q "$ZIP" -d app-source
+
+          PROJECT_DIR=$(find app-source -name package.json \
+            -not -path "*/node_modules/*" \
+            -not -path "*/.git/*" \
+            -print -quit | xargs dirname)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "package.json not found"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -39,132 +46,53 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Locate Android SDK Manager
-        shell: bash
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android packages
         run: |
-          SDKMANAGER=$(find "$ANDROID_HOME" -type f -name sdkmanager | head -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found"
-            exit 1
-          fi
-
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "Found SDK Manager: $SDKMANAGER"
-
-      - name: Accept Android SDK licenses
-        shell: bash
-        run: |
-          yes | "$SDKMANAGER" --licenses || true
-
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          "$SDKMANAGER" \
+          sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
-
-      - name: Locate project
-        shell: bash
-        run: |
-          PACKAGE_FILE=$(find . -name package.json \
-            -not -path "*/node_modules/*" \
-            -not -path "*/.git/*" | head -n 1)
-
-          if [ -z "$PACKAGE_FILE" ]; then
-            echo "ERROR: package.json not found"
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$PACKAGE_FILE")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: |
           cd "$PROJECT_DIR"
           npm install
 
-      - name: Build web application
+      - name: Build offline web application
         run: |
           cd "$PROJECT_DIR"
-          npm run build
-          
-      - name: Find web output
-        shell: bash
-        run: |
-          cd "$PROJECT_DIR"
+          npm run build:offline
 
-          WEB_DIR=""
-
-          for DIR in \
-            dist \
-            build \
-            out \
-            .vercel/output/static \
-            .output/public \
-            www
-          do
-            if [ -f "$DIR/index.html" ]; then
-              WEB_DIR="$DIR"
-              break
-            fi
-          done
-
-          if [ -z "$WEB_DIR" ]; then
-            echo "Searching for generated index.html..."
-
-            WEB_FILE=$(find . \
-              -type f \
-              -name index.html \
-              -not -path "./node_modules/*" \
-              -not -path "./.git/*" \
-              -not -path "./app-source/node_modules/*" \
-              | head -n 1)
-
-            if [ -n "$WEB_FILE" ]; then
-              WEB_DIR=$(dirname "$WEB_FILE")
-            fi
-          fi
-
-          if [ -z "$WEB_DIR" ]; then
-            echo "ERROR: Built index.html not found"
-            echo "Project directory:"
-            pwd
-            echo "Available files:"
-            find . -maxdepth 3 -type f | head -n 200
+          if [ ! -f dist/index.html ]; then
+            echo "ERROR: dist/index.html not found"
+            find . -maxdepth 4 -name index.html
             exit 1
           fi
 
-          echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
-
-          echo "Web output found at: $WEB_DIR"
-          ls -la "$WEB_DIR"
-
-      - name: Setup Capacitor
-        run: |
-          cd "$PROJECT_DIR"
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-
-      - name: Create Capacitor config
-        shell: bash
+      - name: Configure Capacitor
         run: |
           cd "$PROJECT_DIR"
 
-          cat > capacitor.config.json <<EOF
+          cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.mesnegar.pcb",
             "appName": "Mesnegar PCB",
-            "webDir": "$WEB_DIR",
-            "server": {
-              "androidScheme": "https"
+            "webDir": "dist",
+            "android": {
+              "allowMixedContent": true
             }
           }
           EOF
 
-      - name: Create Android project
+      - name: Install Capacitor Android
         run: |
           cd "$PROJECT_DIR"
+
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+
           npx cap add android
 
       - name: Sync Android project
@@ -175,23 +103,13 @@ jobs:
       - name: Build APK
         run: |
           cd "$PROJECT_DIR/android"
+
           chmod +x gradlew
           ./gradlew assembleDebug
-
-      - name: Verify APK
-        run: |
-          APK="$PROJECT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK file not found"
-            exit 1
-          fi
-
-          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MesnegarPCB-APK
+          name: MesnegarPCB-Offline-APK
           path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
