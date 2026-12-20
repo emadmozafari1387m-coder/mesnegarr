@@ -6,7 +6,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -14,17 +13,11 @@ jobs:
       - name: Extract project ZIP
         run: |
           ZIP=$(find . -maxdepth 1 -name "*.zip" -print -quit)
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: Project ZIP not found"
-            exit 1
-          fi
+          if [ -z "$ZIP" ]; then echo "ERROR: Project ZIP not found"; exit 1; fi
           mkdir -p app-source
           unzip -q "$ZIP" -d app-source
           PACKAGE_FILE=$(find app-source -name package.json -not -path "*/node_modules/*" -not -path "*/.git/*" -print -quit)
-          if [ -z "$PACKAGE_FILE" ]; then
-            echo "ERROR: package.json not found"
-            exit 1
-          fi
+          if [ -z "$PACKAGE_FILE" ]; then echo "ERROR: package.json not found"; exit 1; fi
           PROJECT_DIR=$(dirname "$PACKAGE_FILE")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
@@ -39,12 +32,6 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Confirm Java version
-        run: |
-          java -version
-          echo "JAVA_HOME=$JAVA_HOME"
-          ./gradlew --version 2>/dev/null || true
-
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -53,6 +40,7 @@ jobs:
       - name: Install Android SDK packages
         run: |
           sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          yes | sdkmanager --licenses
 
       - name: Install project dependencies
         run: |
@@ -63,23 +51,12 @@ jobs:
         run: |
           cd "$PROJECT_DIR"
           npm run build
-          echo "Project directory: $PROJECT_DIR"
-          echo "Searching built web output..."
-          # Prefer known static build folders that contain an index.html.
           WEB_DIR=""
           for DIR in .vercel/output/static dist build out public; do
-            if [ -f "$DIR/index.html" ]; then
-              WEB_DIR="$DIR"
-              break
-            fi
+            if [ -f "$DIR/index.html" ]; then WEB_DIR="$DIR"; break; fi
           done
-
-          # Some project ZIPs/build scripts place index.html at the project root.
-          # If the Vite/Nitro build generated static assets elsewhere, stage the
-          # root HTML with those assets so Capacitor has a complete webDir.
           if [ -z "$WEB_DIR" ] && [ -f "index.html" ]; then
             if [ -d ".vercel/output/static/assets" ]; then
-              mkdir -p .vercel/output/static
               cp index.html .vercel/output/static/index.html
               WEB_DIR=".vercel/output/static"
             else
@@ -90,13 +67,9 @@ jobs:
               WEB_DIR="capacitor-web"
             fi
           fi
-
           if [ -z "$WEB_DIR" ]; then
-            echo "ERROR: Could not identify a web output directory containing index.html"
-            echo "Found index.html files:"
+            echo "ERROR: Could not identify web output directory containing index.html"
             find "$PROJECT_DIR" -type f -name index.html -not -path "*/node_modules/*" -not -path "*/.git/*" | head -50
-            echo "Found likely output directories:"
-            find "$PROJECT_DIR" -maxdepth 5 -type d \( -name static -o -name dist -o -name build -o -name out \) | head -50
             exit 1
           fi
           echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
@@ -108,10 +81,7 @@ jobs:
           cd "$PROJECT_DIR"
           mkdir -p capacitor-web
           cp -a "$WEB_DIR/." capacitor-web/
-          test -f capacitor-web/index.html || {
-            echo "ERROR: index.html missing after staging web files"
-            exit 1
-          }
+          test -f capacitor-web/index.html
           cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.mesnegar.pcb",
@@ -119,8 +89,6 @@ jobs:
             "webDir": "capacitor-web"
           }
           EOF
-          cat capacitor.config.json
-          ls -la capacitor-web
 
       - name: Install Capacitor Android
         run: |
@@ -143,14 +111,32 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Verify APK
+      - name: Verify APK and create installability report
         run: |
           APK="$PROJECT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
           test -f "$APK" || { echo "ERROR: APK not found"; exit 1; }
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p diagnostics
+          {
+            echo "APK file: $APK"
+            echo "APK size (bytes): $(stat -c%s "$APK")"
+            echo "APK size (MiB): $(du -m "$APK" | cut -f1)"
+            echo
+            echo "=== Android package details ==="
+            "$BT/aapt" dump badging "$APK"
+            echo
+            echo "=== APK signature verification ==="
+            "$BT/apksigner" verify --verbose --print-certs "$APK"
+            echo
+            echo "=== APK contents overview ==="
+            unzip -l "$APK" | tail -25
+          } | tee diagnostics/apk-installability-report.txt
 
-      - name: Upload APK
+      - name: Upload APK and diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: MesnegarPCB-Offline-APK
-          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          name: MesnegarPCB-Offline-APK-and-Report
+          path: |
+            ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+            diagnostics/apk-installability-report.txt
           if-no-files-found: error
