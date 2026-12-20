@@ -89,8 +89,8 @@ jobs:
         run: |
           cd "$PROJECT_DIR"
           npm run build
-
-            - name: Find web output
+          
+      - name: Find web output
         shell: bash
         run: |
           cd "$PROJECT_DIR"
