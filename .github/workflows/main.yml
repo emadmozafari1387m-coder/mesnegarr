@@ -47,39 +47,35 @@ jobs:
           cd "$PROJECT_DIR"
           npm install
 
-      - name: Build web application
+      - name: Build static web application for offline APK
         run: |
           cd "$PROJECT_DIR"
           npm run build
+          # Nuxt/Vercel SSR output is not directly runnable inside Capacitor.
+          # Generate a static client bundle suitable for offline WebView use.
+          npx nuxi generate
           WEB_DIR=""
-          # Only accept compiled output folders. Never package the source/root
-          # index.html or the public source directory as the Android web app.
-          for DIR in .vercel/output/static dist build out; do
-            if [ -f "$DIR/index.html" ]; then WEB_DIR="$DIR"; break; fi
+          for DIR in .output/public dist .vercel/output/static; do
+            if [ -f "$DIR/index.html" ] && [ -d "$DIR/assets" ]; then WEB_DIR="$DIR"; break; fi
           done
           if [ -z "$WEB_DIR" ]; then
-            echo "ERROR: npm run build did not produce a compiled web output folder."
-            echo "Expected .vercel/output/static, dist, build, or out with index.html."
-            echo "Found index.html files:"
+            echo "ERROR: Static generation did not produce index.html plus assets."
+            echo "Generated index.html files:"
             find "$PROJECT_DIR" -type f -name index.html -not -path "*/node_modules/*" -not -path "*/.git/*" | head -50
-            echo "Build output folders:"
-            find "$PROJECT_DIR" -maxdepth 3 -type d \( -name dist -o -name build -o -name out -o -name static \) -not -path "*/node_modules/*" | head -50
+            echo "Generated output directories:"
+            find "$PROJECT_DIR" -maxdepth 4 -type d \( -name public -o -name dist -o -name static \) -not -path "*/node_modules/*" | head -50
             exit 1
           fi
-          # Guard against source HTML that references TSX source instead of built JS.
           if grep -Eq 'src/[^" ]+\.(tsx?|jsx?)' "$WEB_DIR/index.html"; then
-            echo "ERROR: Selected index.html points to source TS/TSX, not compiled JS."
+            echo "ERROR: Static index.html still points to source TS/TSX."
             cat "$WEB_DIR/index.html"
             exit 1
           fi
           echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
-          echo "Using compiled web output: $WEB_DIR"
+          echo "Using static web output: $WEB_DIR"
           ls -la "$WEB_DIR"
           echo "=== index.html preview ==="
           sed -n '1,100p' "$WEB_DIR/index.html"
-          echo "=== compiled JS files ==="
-          find "$WEB_DIR" -type f \( -name '*.js' -o -name '*.mjs' \) | head -30
-
       - name: Configure Capacitor
         run: |
           cd "$PROJECT_DIR"
@@ -180,3 +176,4 @@ jobs:
             ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
             diagnostics/apk-installability-report.txt
           if-no-files-found: error
+
