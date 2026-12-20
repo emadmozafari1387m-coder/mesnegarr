@@ -57,47 +57,64 @@ jobs:
         run: |
           cd "$PROJECT_DIR"
           npm run build
+          echo "Project directory: $PROJECT_DIR"
+          echo "Searching built web output..."
+          # Prefer known static build folders that contain an index.html.
           WEB_DIR=""
-          for DIR in .vercel/output/static dist build out .; do
+          for DIR in .vercel/output/static dist build out public; do
             if [ -f "$DIR/index.html" ]; then
               WEB_DIR="$DIR"
               break
             fi
           done
+
+          # Some project ZIPs/build scripts place index.html at the project root.
+          # If the Vite/Nitro build generated static assets elsewhere, stage the
+          # root HTML with those assets so Capacitor has a complete webDir.
+          if [ -z "$WEB_DIR" ] && [ -f "index.html" ]; then
+            if [ -d ".vercel/output/static/assets" ]; then
+              mkdir -p .vercel/output/static
+              cp index.html .vercel/output/static/index.html
+              WEB_DIR=".vercel/output/static"
+            else
+              mkdir -p capacitor-web
+              cp index.html capacitor-web/index.html
+              [ ! -d "assets" ] || cp -a assets capacitor-web/
+              [ ! -d "public" ] || cp -a public/. capacitor-web/
+              WEB_DIR="capacitor-web"
+            fi
+          fi
+
           if [ -z "$WEB_DIR" ]; then
-            echo "ERROR: No built web directory with index.html found"
-            echo "Generated index.html files:"
-            find . -maxdepth 7 -name index.html -not -path "*/node_modules/*" -not -path "*/.git/*"
-            echo "Generated output directories:"
-            find . -maxdepth 4 -type d \( -name static -o -name dist -o -name build -o -name out \)
+            echo "ERROR: Could not identify a web output directory containing index.html"
+            echo "Found index.html files:"
+            find "$PROJECT_DIR" -type f -name index.html -not -path "*/node_modules/*" -not -path "*/.git/*" | head -50
+            echo "Found likely output directories:"
+            find "$PROJECT_DIR" -maxdepth 5 -type d \( -name static -o -name dist -o -name build -o -name out \) | head -50
             exit 1
           fi
           echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
-          echo "Using built web output: $WEB_DIR"
+          echo "Using web output: $WEB_DIR"
+          ls -la "$WEB_DIR"
 
       - name: Configure Capacitor
         run: |
           cd "$PROJECT_DIR"
-          # Resolve web output to an absolute path and configure Capacitor
-          # with a stable relative webDir that survives GitHub Actions env handling.
-          case "$WEB_DIR" in
-            /*) WEB_PATH="$WEB_DIR" ;;
-            *) WEB_PATH="$PROJECT_DIR/$WEB_DIR" ;;
-          esac
-          test -f "$WEB_PATH/index.html" || {
-            echo "ERROR: index.html missing from $WEB_PATH"
+          mkdir -p capacitor-web
+          cp -a "$WEB_DIR/." capacitor-web/
+          test -f capacitor-web/index.html || {
+            echo "ERROR: index.html missing after staging web files"
             exit 1
           }
-          mkdir -p public
-          cp -a "$WEB_PATH/." public/
           cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.mesnegar.pcb",
             "appName": "Mesnegar PCB",
-            "webDir": "public"
+            "webDir": "capacitor-web"
           }
           EOF
           cat capacitor.config.json
+          ls -la capacitor-web
 
       - name: Install Capacitor Android
         run: |
@@ -107,19 +124,7 @@ jobs:
       - name: Create Android project
         run: |
           cd "$PROJECT_DIR"
-          rm -rf android
-          npx cap add android || true
-          # Capacitor sometimes leaves a partial Android project when plugin
-          # registration runs before its assets file exists. Repair that file
-          # and let cap sync finish the native setup.
-          mkdir -p android/app/src/main/assets
-          if [ ! -f android/app/src/main/assets/capacitor.plugins.json ]; then
-            printf '[]\\n' > android/app/src/main/assets/capacitor.plugins.json
-          fi
-          test -f android/gradlew || {
-            echo "ERROR: Capacitor did not generate the Android Gradle project"
-            exit 1
-          }
+          npx cap add android
 
       - name: Sync Android project
         run: |
