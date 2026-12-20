@@ -58,7 +58,7 @@ jobs:
           cd "$PROJECT_DIR"
           npm run build
           WEB_DIR=""
-          for DIR in .vercel/output/static dist build out; do
+          for DIR in .vercel/output/static dist build out .; do
             if [ -f "$DIR/index.html" ]; then
               WEB_DIR="$DIR"
               break
@@ -119,4 +119,3 @@ jobs:
           name: MesnegarPCB-Offline-APK
           path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-
