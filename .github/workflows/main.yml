@@ -88,29 +88,33 @@ jobs:
           cd "$PROJECT_DIR"
           npm install
 
+      
       - name: Build web application
         run: |
           cd "$PROJECT_DIR"
 
           npm run build
 
-          if [ ! -f dist/index.html ]; then
-            FOUND=$(find . -name index.html \
+          echo "Checking build output..."
+
+          if [ -f .vercel/output/static/index.html ]; then
+            echo "Static output found"
+            mkdir -p dist
+            cp -r .vercel/output/static/. dist/
+          elif [ -f dist/index.html ]; then
+            echo "dist output found"
+          elif [ -f build/index.html ]; then
+            echo "build output found"
+            mkdir -p dist
+            cp -r build/. dist/
+          else
+            echo "No static index.html found"
+            find . -name index.html \
               -not -path "*/node_modules/*" \
-              -not -path "*/android/*" \
-              -print -quit)
-
-            if [ -n "$FOUND" ]; then
-              mkdir -p dist
-              cp -r "$(dirname "$FOUND")"/* dist/
-            fi
-          fi
-
-          if [ ! -f dist/index.html ]; then
-            echo "Static index.html not found."
-            echo "The project may require a server build."
+              -not -path "*/android/*"
             exit 1
           fi
+
 
       - name: Setup Capacitor
         run: |
