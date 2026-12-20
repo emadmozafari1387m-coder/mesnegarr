@@ -46,9 +46,7 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager --install \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
 
       - name: Install project dependencies
         run: |
@@ -59,22 +57,33 @@ jobs:
         run: |
           cd "$PROJECT_DIR"
           npm run build
-          if [ ! -f dist/index.html ]; then
-            echo "ERROR: dist/index.html not found"
+          WEB_DIR=""
+          for DIR in .vercel/output/static dist build out; do
+            if [ -f "$DIR/index.html" ]; then
+              WEB_DIR="$DIR"
+              break
+            fi
+          done
+          if [ -z "$WEB_DIR" ]; then
+            echo "ERROR: No built web directory with index.html found"
             echo "Generated index.html files:"
-            find . -maxdepth 5 -name index.html -not -path "*/node_modules/*"
+            find . -maxdepth 7 -name index.html -not -path "*/node_modules/*" -not -path "*/.git/*"
+            echo "Generated output directories:"
+            find . -maxdepth 4 -type d \( -name static -o -name dist -o -name build -o -name out \)
             exit 1
           fi
+          echo "WEB_DIR=$WEB_DIR" >> "$GITHUB_ENV"
+          echo "Using built web output: $WEB_DIR"
 
       - name: Configure Capacitor
         run: |
           cd "$PROJECT_DIR"
           rm -f capacitor.config.ts capacitor.config.js capacitor.config.mjs
-          cat > capacitor.config.json <<'EOF'
+          cat > capacitor.config.json <<EOF
           {
             "appId": "com.mesnegar.pcb",
             "appName": "Mesnegar PCB",
-            "webDir": "dist"
+            "webDir": "$WEB_DIR"
           }
           EOF
 
@@ -110,3 +119,4 @@ jobs:
           name: MesnegarPCB-Offline-APK
           path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
