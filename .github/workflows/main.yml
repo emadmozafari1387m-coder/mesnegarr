@@ -8,6 +8,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,10 +28,15 @@ jobs:
           mkdir -p app
           unzip -o "$ZIP" -d app
 
-          test -f app/package.json || {
+          PROJECT_DIR=$(find app -name package.json -not -path "*/node_modules/*" -print -quit | xargs dirname)
+
+          if [ -z "$PROJECT_DIR" ]; then
             echo "package.json not found"
             exit 1
-          }
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+          echo "Project found at $PROJECT_DIR"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -40,40 +49,69 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Accept Licenses and Install Android SDK
+      - name: Install Android Command Line Tools
         run: |
-          yes | sdkmanager --licenses || true
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
 
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+          cd /tmp
 
-          yes | sdkmanager --licenses
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+
+          unzip -q commandlinetools-linux-11076708_latest.zip
+
+          mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
+
+          mv cmdline-tools/* "$ANDROID_HOME/cmdline-tools/latest/"
+
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+
       - name: Accept Android SDK licenses
         run: |
-          yes | sdkmanager --licenses || true
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses || true
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager \
+          sdkmanager --sdk_root="$ANDROID_HOME" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Install dependencies
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+
+      - name: Install project dependencies
         run: |
-          cd app
+          cd "$PROJECT_DIR"
           npm install
 
-      - name: Build offline web app
+      - name: Build web application
         run: |
-          cd app
-          npm run build:offline
+          cd "$PROJECT_DIR"
+
+          npm run build
+
+          if [ ! -f dist/index.html ]; then
+            FOUND=$(find . -name index.html \
+              -not -path "*/node_modules/*" \
+              -not -path "*/android/*" \
+              -print -quit)
+
+            if [ -n "$FOUND" ]; then
+              mkdir -p dist
+              cp -r "$(dirname "$FOUND")"/* dist/
+            fi
+          fi
+
+          if [ ! -f dist/index.html ]; then
+            echo "Static index.html not found."
+            echo "The project may require a server build."
+            exit 1
+          fi
 
       - name: Setup Capacitor
         run: |
-          cd app
+          cd "$PROJECT_DIR"
+
           npm install @capacitor/core @capacitor/cli @capacitor/android
 
           if [ ! -f capacitor.config.json ] && \
@@ -86,23 +124,28 @@ jobs:
 
       - name: Create Android project
         run: |
-          cd app
-          npx cap add android
+          cd "$PROJECT_DIR"
+
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
 
       - name: Sync Android project
         run: |
-          cd app
+          cd "$PROJECT_DIR"
           npx cap sync android
 
       - name: Build APK
         run: |
-          cd app/android
+          cd "$PROJECT_DIR/android"
+
           chmod +x gradlew
+
           ./gradlew assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: MesnegarPCB-Offline-APK
-          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
