@@ -1,16 +1,14 @@
-
 name: Build Mesnegar PCB Offline APK
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
-
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
       - name: Checkout repository
@@ -18,24 +16,26 @@ jobs:
 
       - name: Find and extract project ZIP
         run: |
-          ZIP=$(find . -maxdepth 1 -name "mesnegar_pcb_offline_project.zip" -print -quit)
+          ZIP="./mesnegar_pcb_offline_project.zip"
 
-          if [ -z "$ZIP" ]; then
-            echo "Project ZIP not found"
+          test -f "$ZIP" || {
+            echo "Project ZIP not found in repository root"
             exit 1
-          fi
+          }
 
           mkdir -p app
-          unzip -o "$ZIP" -d app
+          unzip -q "$ZIP" -d app
 
-          PROJECT_DIR=$(find app -name package.json -not -path "*/node_modules/*" -print -quit | xargs dirname)
+          PROJECT_DIR="$(find app -name package.json \
+            -not -path "*/node_modules/*" \
+            -print -quit | xargs dirname)"
 
           if [ -z "$PROJECT_DIR" ]; then
             echo "package.json not found"
             exit 1
           fi
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project found at $PROJECT_DIR"
 
       - name: Setup Node.js
@@ -49,84 +49,49 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      
-      - name: Install Android Command Line Tools
-        run: |
-          mkdir -p "$ANDROID_HOME/cmdline-tools"
-
-          cd /tmp
-
-          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-
-          unzip -q commandlinetools-linux-11076708_latest.zip
-
-          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
-
-          mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
-
-          cp -a cmdline-tools/. "$ANDROID_HOME/cmdline-tools/latest/"
-
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
-
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Accept Android SDK licenses
         run: |
-          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses || true
+          yes | sdkmanager --licenses || true
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager --sdk_root="$ANDROID_HOME" \
+          sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
-
-          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
 
       - name: Install project dependencies
         run: |
           cd "$PROJECT_DIR"
           npm install
 
-      
-      - name: Build web application
+      - name: Build offline web application
         run: |
           cd "$PROJECT_DIR"
 
-          npm run build
+          npm run build:offline
 
-          echo "Checking build output..."
-
-          if [ -f .vercel/output/static/index.html ]; then
-            echo "Static output found"
-            mkdir -p dist
-            cp -r .vercel/output/static/. dist/
-          elif [ -f dist/index.html ]; then
-            echo "dist output found"
-          elif [ -f build/index.html ]; then
-            echo "build output found"
-            mkdir -p dist
-            cp -r build/. dist/
-          else
-            echo "No static index.html found"
-            find . -name index.html \
-              -not -path "*/node_modules/*" \
-              -not -path "*/android/*"
+          if [ ! -f dist/index.html ]; then
+            echo "Offline build failed: dist/index.html not found"
             exit 1
           fi
 
+          echo "Offline web build successful"
 
       - name: Setup Capacitor
         run: |
           cd "$PROJECT_DIR"
 
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npm install @capacitor/core@7 @capacitor/android@7 @capacitor/cli@7
 
           if [ ! -f capacitor.config.json ] && \
-             [ ! -f capacitor.config.ts ] && \
-             [ ! -f capacitor.config.js ]; then
+             [ ! -f capacitor.config.ts ]; then
 
-            npx cap init MesnegarPCB com.mesnegar.pcb \
+            npx cap init "Mesnegar PCB" \
+              "com.mesnegar.pcb" \
               --web-dir dist
           fi
 
@@ -138,7 +103,7 @@ jobs:
             npx cap add android
           fi
 
-      - name: Sync Android project
+      - name: Sync offline application
         run: |
           cd "$PROJECT_DIR"
           npx cap sync android
@@ -150,6 +115,17 @@ jobs:
           chmod +x gradlew
 
           ./gradlew assembleDebug
+
+      - name: Verify APK
+        run: |
+          APK="$PROJECT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "APK not found"
+            exit 1
+          fi
+
+          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
