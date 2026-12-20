@@ -78,14 +78,26 @@ jobs:
       - name: Configure Capacitor
         run: |
           cd "$PROJECT_DIR"
-          rm -f capacitor.config.ts capacitor.config.js capacitor.config.mjs
-          cat > capacitor.config.json <<EOF
+          # Resolve web output to an absolute path and configure Capacitor
+          # with a stable relative webDir that survives GitHub Actions env handling.
+          case "$WEB_DIR" in
+            /*) WEB_PATH="$WEB_DIR" ;;
+            *) WEB_PATH="$PROJECT_DIR/$WEB_DIR" ;;
+          esac
+          test -f "$WEB_PATH/index.html" || {
+            echo "ERROR: index.html missing from $WEB_PATH"
+            exit 1
+          }
+          mkdir -p public
+          cp -a "$WEB_PATH/." public/
+          cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.mesnegar.pcb",
             "appName": "Mesnegar PCB",
-            "webDir": "$WEB_DIR"
+            "webDir": "public"
           }
           EOF
+          cat capacitor.config.json
 
       - name: Install Capacitor Android
         run: |
